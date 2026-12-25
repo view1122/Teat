@@ -1,6 +1,6 @@
 
--- BREAK MAP | EGG WARP + AUTO STEAL + AUTO DIG
--- FULL SCRIPT | COLLAPSIBLE UI | WALK SPEED MAX 500
+-- BREAK MAP | EGG WARP + AUTO STEAL + DIAMOND + JOLLY + AUTO DIG
+-- AUTO DIG ALL ZONES | FULL SCRIPT
 -- LocalScript / StarterPlayer / StarterPlayerScripts
 
 local Players = game:GetService("Players")
@@ -11,10 +11,11 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
-------------------------------------------------------------
+--------------------------------------------------
 -- SETTINGS
-------------------------------------------------------------
+--------------------------------------------------
 
+local running = true
 local selectedZone = "Zone13"
 
 local EGG_TAG = "BreakableEgg"
@@ -22,13 +23,20 @@ local CHARACTER_TAG = "CharacterPickup"
 
 local eggEnabled = false
 local stealEnabled = false
-local running = true
-local savedBase = nil
+local diamondEnabled = false
+local jollyEnabled = false
+local autoDigEnabled = false
+local speedEnabled = false
+
 local minimumIncome = 0
+local savedBase = nil
 
 local hpMode = "highest"
 local eggDelay = 1.5
-local stealDelay = 2
+local stealDelay = 1
+
+local defaultWalkSpeed = 18
+local savedWalkSpeed = 18
 
 local lastEggTarget = nil
 local lastEggHP = nil
@@ -38,55 +46,57 @@ local eggCooldown = {}
 local EGG_STUCK_TIME = 4
 local EGG_COOLDOWN_TIME = 5
 
--- WALK SPEED
-local autoDigEnabled = false
-local savedWalkSpeed = 18
-local defaultWalkSpeed = 18
-local speedEnabled = false
-
--- AUTO DIG MODULES
 local PickaxeClient
 local NearestEggFinder
 local EggData
-
 local EggRewards
 local PickaxeToolName = "Pickaxe"
 
 pcall(function()
-    EggRewards = require(ReplicatedStorage.Game.Eggs.EggRewards)
+    EggRewards = require(
+        ReplicatedStorage.Game.Eggs.EggRewards
+    )
 end)
 
 pcall(function()
-    local data = require(ReplicatedStorage.Game.Combat.PickaxeData)
+    local data = require(
+        ReplicatedStorage.Game.Combat.PickaxeData
+    )
     PickaxeToolName = data.ToolName or "Pickaxe"
 end)
 
-------------------------------------------------------------
+--------------------------------------------------
 -- HELPERS
-------------------------------------------------------------
+--------------------------------------------------
 
 local function getCharacter()
-    return player.Character or player.CharacterAdded:Wait()
+    return player.Character
 end
 
 local function getRoot()
-    return getCharacter():FindFirstChild("HumanoidRootPart")
+    local char = getCharacter()
+    return char and char:FindFirstChild("HumanoidRootPart")
 end
 
 local function getPart(obj)
+    if not obj then return nil end
+
     if obj:IsA("BasePart") then
         return obj
     end
 
     if obj:IsA("Model") then
-        for _, name in ipairs({"Hitbox", "Main", "Body", "Core", "Egg"}) do
+        for _, name in ipairs({
+            "Hitbox", "Main", "Body", "Core", "Egg"
+        }) do
             local p = obj:FindFirstChild(name, true)
             if p and p:IsA("BasePart") then
                 return p
             end
         end
 
-        return obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+        return obj.PrimaryPart
+            or obj:FindFirstChildWhichIsA("BasePart", true)
     end
 
     return nil
@@ -110,7 +120,8 @@ local function readValue(model, names)
 
     for _, obj in ipairs(model:GetDescendants()) do
         for _, name in ipairs(names) do
-            if obj.Name == name and obj:IsA("ValueBase") then
+            if obj.Name:lower() == name:lower()
+                and obj:IsA("ValueBase") then
                 return obj.Value
             end
         end
@@ -128,12 +139,17 @@ local function parseNumber(value)
         return 0
     end
 
-    local s = value:lower():gsub(",", ""):gsub("%s+", "")
-    local n = tonumber(s:match("[%d%.]+"))
+    local s = value:lower():gsub(",", "")
+        :gsub("%s+", "")
 
+    local n = tonumber(s:match("[%d%.]+"))
     if not n then return 0 end
 
-    if s:find("t") then
+    if s:find("qa") then
+        return n * 1e15
+    elseif s:find("qi") then
+        return n * 1e18
+    elseif s:find("t") then
         return n * 1e12
     elseif s:find("b") then
         return n * 1e9
@@ -146,9 +162,74 @@ local function parseNumber(value)
     return n
 end
 
-------------------------------------------------------------
--- CHARACTER INCOME
-------------------------------------------------------------
+--------------------------------------------------
+-- CHARACTER DETECTION
+--------------------------------------------------
+
+local function getCharacterText(model)
+    local texts = {}
+
+    table.insert(texts, model.Name)
+
+    for name, value in pairs(model:GetAttributes()) do
+        table.insert(texts, tostring(name))
+        table.insert(texts, tostring(value))
+    end
+
+    for _, obj in ipairs(model:GetDescendants()) do
+        if obj:IsA("ValueBase") then
+            table.insert(texts, obj.Name)
+            table.insert(texts, tostring(obj.Value))
+
+        elseif obj:IsA("TextLabel")
+            or obj:IsA("TextButton")
+            or obj:IsA("TextBox") then
+
+            table.insert(texts, obj.Text)
+        end
+    end
+
+    return table.concat(texts, " "):lower()
+end
+
+local function isDiamond(model)
+    return getCharacterText(model):find("diamond", 1, true) ~= nil
+end
+
+local JOLLY_NAMES = {
+    ["asce"] = true,
+    ["sasoke"] = true,
+    ["colosal titan"] = true,
+    ["colossal titan"] = true,
+}
+
+local function isJolly(model)
+    local text = getCharacterText(model)
+
+    if text:find("jolly", 1, true) then
+        return true
+    end
+
+    if JOLLY_NAMES[model.Name:lower()] then
+        return true
+    end
+
+    local rarity = readValue(model, {
+        "Rarity",
+        "Tier",
+        "CharacterRarity",
+        "Rank",
+        "Mutation",
+        "Variant",
+    })
+
+    return rarity ~= nil
+        and tostring(rarity):lower() == "jolly"
+end
+
+--------------------------------------------------
+-- INCOME
+--------------------------------------------------
 
 local function getIncome(model)
     local direct = readValue(model, {
@@ -164,38 +245,33 @@ local function getIncome(model)
         return parseNumber(direct), "Attribute"
     end
 
-    if EggRewards and type(EggRewards.PlacedCashPerSecond) == "function" then
+    if EggRewards
+        and type(EggRewards.PlacedCashPerSecond) == "function" then
+
         local characterName = readValue(model, {
             "CharacterName",
             "CharacterId",
-            "Name",
         }) or model.Name
 
-        local sizeMult = readValue(model, {
+        local sizeMult = tonumber(readValue(model, {
             "SizeMult", "SizeMultiplier", "Scale"
-        })
+        })) or 1
 
         local mutation = readValue(model, {
             "Mutation", "MutationName"
-        })
+        }) or "None"
 
-        local weightKg = readValue(model, {
+        local weightKg = tonumber(readValue(model, {
             "WeightKg", "Weight", "EggWeight"
-        })
+        })) or 0
 
         local variant = readValue(model, {
             "Variant", "VariantName"
-        })
+        }) or "Normal"
 
         local legacy = readValue(model, {
             "Legacy", "IsLegacy"
-        })
-
-        sizeMult = tonumber(sizeMult) or 1
-        weightKg = tonumber(weightKg) or 0
-        mutation = mutation or "None"
-        variant = variant or "Normal"
-        legacy = legacy == true
+        }) == true
 
         local ok, result = pcall(function()
             return EggRewards.PlacedCashPerSecond(
@@ -213,40 +289,58 @@ local function getIncome(model)
         end
     end
 
-    local part = getPart(model)
-
-    if part then
-        local value = part:GetAttribute("CashPerSecond")
-            or part:GetAttribute("IncomePerSecond")
-
-        if value ~= nil then
-            return parseNumber(value), "Part"
-        end
-    end
-
     return 0, "ไม่พบข้อมูลรายได้"
 end
 
 local function isAvailable(model)
     local reserved = model:GetAttribute("ReservedUserId")
 
-    if reserved == nil then return true end
-    if reserved == 0 or reserved == "" then return true end
+    if reserved == nil or reserved == 0
+        or reserved == "" then
+        return true
+    end
 
     return tonumber(reserved) == player.UserId
 end
 
-local function findBestCharacter()
-    local bestModel, bestIncome, bestSource = nil, -1, ""
+local function findCharacter(mode)
+    local bestModel = nil
+    local bestIncome = -1
+    local bestSource = ""
 
-    for _, model in ipairs(CollectionService:GetTagged(CHARACTER_TAG)) do
+    for _, model in ipairs(
+        CollectionService:GetTagged(CHARACTER_TAG)
+    ) do
         if model.Parent and isAvailable(model) then
-            local income, source = getIncome(model)
+            local match = false
 
-            if income >= minimumIncome and income > bestIncome then
-                bestModel = model
-                bestIncome = income
-                bestSource = source
+            if mode == "diamond" then
+                match = isDiamond(model)
+
+            elseif mode == "jolly" then
+                match = isJolly(model)
+
+            elseif mode == "normal" then
+                match = not isDiamond(model)
+                    and not isJolly(model)
+            end
+
+            if match then
+                local income, source = getIncome(model)
+
+                local allowed = false
+
+                if mode == "diamond" or mode == "jolly" then
+                    allowed = true
+                elseif mode == "normal" then
+                    allowed = income >= minimumIncome
+                end
+
+                if allowed and income > bestIncome then
+                    bestModel = model
+                    bestIncome = income
+                    bestSource = source
+                end
             end
         end
     end
@@ -254,20 +348,20 @@ local function findBestCharacter()
     return bestModel, bestIncome, bestSource
 end
 
-------------------------------------------------------------
+--------------------------------------------------
 -- PICKAXE
-------------------------------------------------------------
+--------------------------------------------------
 
 local function equipPickaxe()
-    local character = getCharacter()
-    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local char = getCharacter()
+    local humanoid = char and char:FindFirstChildOfClass("Humanoid")
     local backpack = player:FindFirstChildOfClass("Backpack")
 
     if not humanoid or not backpack then
         return false
     end
 
-    local equipped = character:FindFirstChild(PickaxeToolName)
+    local equipped = char:FindFirstChild(PickaxeToolName)
 
     if equipped and equipped:IsA("Tool") then
         return true
@@ -277,26 +371,25 @@ local function equipPickaxe()
 
     if not tool then
         for _, item in ipairs(backpack:GetChildren()) do
-            if item:IsA("Tool") and item.Name:lower():find("pickaxe") then
+            if item:IsA("Tool")
+                and item.Name:lower():find("pickaxe") then
                 tool = item
                 break
             end
         end
     end
 
-    if not tool or not tool:IsA("Tool") then
-        return false
-    end
+    if not tool then return false end
 
     humanoid:EquipTool(tool)
-    task.wait(0.25)
+    task.wait(0.2)
 
-    return character:FindFirstChild(tool.Name) ~= nil
+    return char:FindFirstChild(tool.Name) ~= nil
 end
 
-------------------------------------------------------------
--- ZONE
-------------------------------------------------------------
+--------------------------------------------------
+-- ZONE FILTER (EGG WARP ONLY)
+--------------------------------------------------
 
 local function normalizeZone(value)
     return tostring(value):lower():gsub("^zone", "")
@@ -322,8 +415,9 @@ local function belongsToZone(egg)
             return normalizeZone(z) == normalizeZone(selectedZone)
         end
 
-        if current.Name == selectedZone
-            or current.Name == selectedZone:gsub("^Zone", "") then
+        if current.Name:lower() == selectedZone:lower()
+            or current.Name:lower()
+                == selectedZone:gsub("^Zone", ""):lower() then
             return true
         end
 
@@ -333,15 +427,15 @@ local function belongsToZone(egg)
     return false
 end
 
-------------------------------------------------------------
+--------------------------------------------------
 -- EGG HP
-------------------------------------------------------------
+--------------------------------------------------
 
 local function getCurrentHP(egg, part)
     local hp = readValue(egg, {
         "HP", "Hp", "Health",
         "CurrentHP", "CurrentHp",
-        "CurrentHealth", "HitPoints", "HitPoint",
+        "CurrentHealth", "HitPoints",
     })
 
     if hp ~= nil then
@@ -351,8 +445,7 @@ local function getCurrentHP(egg, part)
     if part then
         hp = readValue(part, {
             "HP", "Hp", "Health",
-            "CurrentHP", "CurrentHp",
-            "CurrentHealth", "HitPoints",
+            "CurrentHP", "CurrentHealth",
         })
 
         if hp ~= nil then
@@ -366,20 +459,17 @@ local function getCurrentHP(egg, part)
         return hum.Health
     end
 
-    hp = readValue(egg, {"MaxHP", "MaxHealth"})
-
-    if hp ~= nil then
-        return parseNumber(hp)
-    end
-
     return 0
 end
 
 local function isEggValid(egg)
     if not egg or not egg.Parent then return false end
-    if egg:GetAttribute("Broken") then return false end
-    if egg:GetAttribute("Hatching") then return false end
-    if egg:GetAttribute("Despawning") then return false end
+
+    if egg:GetAttribute("Broken")
+        or egg:GetAttribute("Hatching")
+        or egg:GetAttribute("Despawning") then
+        return false
+    end
 
     local hum = egg:FindFirstChildWhichIsA("Humanoid", true)
 
@@ -403,22 +493,15 @@ local function isEggCooldown(egg)
     return true
 end
 
-local function isBetterEgg(c, best)
-    if hpMode == "highest" then
-        if c.hp > best.hp then return true end
-        if c.hp < best.hp then return false end
-    else
-        if c.hp < best.hp then return true end
-        if c.hp > best.hp then return false end
-    end
+--------------------------------------------------
+-- FIND EGG (SELECTED ZONE)
+--------------------------------------------------
 
-    return c.dist < best.dist
-end
-
-local function findHighestHPEgg()
+local function findEgg()
     if lastEggTarget
         and isEggValid(lastEggTarget)
-        and not isEggCooldown(lastEggTarget) then
+        and not isEggCooldown(lastEggTarget)
+        and belongsToZone(lastEggTarget) then
 
         local part = getPart(lastEggTarget)
 
@@ -434,8 +517,7 @@ local function findHighestHPEgg()
                     os.clock() + EGG_COOLDOWN_TIME
 
                 lastEggTarget = nil
-
-            elseif hp > 0 or lastEggHP == 0 then
+            else
                 return lastEggTarget, part, hp
             end
         else
@@ -446,8 +528,9 @@ local function findHighestHPEgg()
     local root = getRoot()
     local playerPos = root and root.Position or Vector3.zero
 
-    local candidates = {}
+    local best = nil
     local anyWithHP = false
+    local candidates = {}
 
     for _, egg in ipairs(CollectionService:GetTagged(EGG_TAG)) do
         if isEggValid(egg)
@@ -473,12 +556,17 @@ local function findHighestHPEgg()
         end
     end
 
-    local best = nil
-
     for _, c in ipairs(candidates) do
-        if anyWithHP and c.hp <= 0 then
-        elseif not best or isBetterEgg(c, best) then
-            best = c
+        if not (anyWithHP and c.hp <= 0) then
+            if not best then
+                best = c
+            elseif hpMode == "highest" and c.hp > best.hp then
+                best = c
+            elseif hpMode == "lowest" and c.hp < best.hp then
+                best = c
+            elseif c.hp == best.hp and c.dist < best.dist then
+                best = c
+            end
         end
     end
 
@@ -489,9 +577,9 @@ local function findHighestHPEgg()
     return nil, nil, -1
 end
 
-------------------------------------------------------------
+--------------------------------------------------
 -- PICKUP PROMPT
-------------------------------------------------------------
+--------------------------------------------------
 
 local function findPickupPrompt(model)
     local prompt = model:FindFirstChild("PickupPrompt", true)
@@ -509,15 +597,12 @@ local function findPickupPrompt(model)
     return nil
 end
 
-------------------------------------------------------------
+--------------------------------------------------
 -- GUI
-------------------------------------------------------------
+--------------------------------------------------
 
 local old = playerGui:FindFirstChild("EggStealUI")
-
-if old then
-    old:Destroy()
-end
+if old then old:Destroy() end
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "EggStealUI"
@@ -526,8 +611,8 @@ gui.DisplayOrder = 999999
 gui.Parent = playerGui
 
 local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(270, 430)
-main.Position = UDim2.new(0.5, -135, 0.5, -215)
+main.Size = UDim2.fromOffset(270, 505)
+main.Position = UDim2.new(0.5, -135, 0.5, -252)
 main.BackgroundColor3 = Color3.fromRGB(25, 27, 36)
 main.BorderSizePixel = 0
 main.Active = true
@@ -542,7 +627,6 @@ stroke.Parent = main
 
 local function label(text, y, h)
     local l = Instance.new("TextLabel")
-
     l.Size = UDim2.new(1, -20, 0, h or 28)
     l.Position = UDim2.fromOffset(10, y)
     l.BackgroundTransparency = 1
@@ -551,431 +635,281 @@ local function label(text, y, h)
     l.TextSize = 12
     l.Font = Enum.Font.GothamBold
     l.Parent = main
-
     return l
+end
+
+local function button(text, y, color)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, -20, 0, 35)
+    b.Position = UDim2.fromOffset(10, y)
+    b.BackgroundColor3 = color or Color3.fromRGB(65, 105, 180)
+    b.Text = text
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.TextSize = 12
+    b.Font = Enum.Font.GothamBold
+    b.Parent = main
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+    return b
 end
 
 local title = label("EGG WARP + AUTO STEAL", 5, 32)
 
-local function button(text, y)
-    local b = Instance.new("TextButton")
+local close = Instance.new("TextButton")
+close.Size = UDim2.fromOffset(25, 25)
+close.Position = UDim2.new(1, -30, 0, 7)
+close.BackgroundColor3 = Color3.fromRGB(180, 65, 70)
+close.Text = "X"
+close.TextColor3 = Color3.new(1, 1, 1)
+close.Font = Enum.Font.GothamBold
+close.Parent = main
+Instance.new("UICorner", close).CornerRadius = UDim.new(0, 6)
 
-    b.Size = UDim2.new(1, -20, 0, 37)
-    b.Position = UDim2.fromOffset(10, y)
-    b.BackgroundColor3 = Color3.fromRGB(65, 105, 180)
-    b.Text = text
-    b.TextColor3 = Color3.new(1, 1, 1)
-    b.TextSize = 13
-    b.Font = Enum.Font.GothamBold
-    b.Parent = main
-
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
-
-    return b
-end
+local minimize = Instance.new("TextButton")
+minimize.Size = UDim2.fromOffset(25, 25)
+minimize.Position = UDim2.new(1, -60, 0, 7)
+minimize.BackgroundColor3 = Color3.fromRGB(65, 105, 180)
+minimize.Text = "−"
+minimize.TextColor3 = Color3.new(1, 1, 1)
+minimize.Font = Enum.Font.GothamBold
+minimize.TextSize = 18
+minimize.Parent = main
+Instance.new("UICorner", minimize).CornerRadius = UDim.new(0, 6)
 
 local eggButton = button("วาปหาไข่: ปิด", 42)
-local stealButton = button("ขโมยตัวละคร: ปิด", 85)
-local baseButton = button("บันทึกตำแหน่งฐาน", 128)
+local stealButton = button("AUTO STEAL: ปิด", 82)
+local diamondButton = button("AUTO DIAMOND: ปิด", 122)
+local jollyButton = button("AUTO JOLLY: ปิด", 162)
+local baseButton = button("บันทึกตำแหน่งฐาน", 202)
 
-local HP_COLOR_HIGH = Color3.fromRGB(65, 105, 180)
-local HP_COLOR_LOW = Color3.fromRGB(40, 140, 150)
-
-local hpModeButton = button("โหมด HP: มากสุดก่อน ⬆", 171)
-hpModeButton.BackgroundColor3 = HP_COLOR_HIGH
-
-------------------------------------------------------------
--- ZONE SELECTOR
-------------------------------------------------------------
+local hpModeButton = button("โหมด HP: มากสุดก่อน ⬆", 242)
 
 local zoneBox = Instance.new("TextBox")
-zoneBox.Size = UDim2.new(1, -57, 0, 32)
-zoneBox.Position = UDim2.fromOffset(10, 214)
+zoneBox.Size = UDim2.new(1, -20, 0, 30)
+zoneBox.Position = UDim2.fromOffset(10, 282)
 zoneBox.BackgroundColor3 = Color3.fromRGB(45, 48, 60)
 zoneBox.TextColor3 = Color3.new(1, 1, 1)
 zoneBox.PlaceholderText = "เลือกด่าน เช่น Zone13"
 zoneBox.Text = selectedZone
-zoneBox.TextSize = 13
+zoneBox.TextSize = 12
 zoneBox.Font = Enum.Font.Gotham
 zoneBox.ClearTextOnFocus = false
 zoneBox.Parent = main
-
 Instance.new("UICorner", zoneBox).CornerRadius = UDim.new(0, 8)
 
-local zoneBtn = Instance.new("TextButton")
-zoneBtn.Size = UDim2.fromOffset(32, 32)
-zoneBtn.Position = UDim2.new(1, -42, 0, 214)
-zoneBtn.BackgroundColor3 = Color3.fromRGB(90, 130, 220)
-zoneBtn.Text = "≡"
-zoneBtn.TextColor3 = Color3.new(1, 1, 1)
-zoneBtn.TextSize = 18
-zoneBtn.Font = Enum.Font.GothamBold
-zoneBtn.Parent = main
-
-Instance.new("UICorner", zoneBtn).CornerRadius = UDim.new(0, 8)
-
-local zoneList = Instance.new("ScrollingFrame")
-zoneList.Size = UDim2.new(1, -20, 0, 130)
-zoneList.Position = UDim2.fromOffset(10, 214)
-zoneList.BackgroundColor3 = Color3.fromRGB(32, 35, 45)
-zoneList.BorderSizePixel = 0
-zoneList.Visible = false
-zoneList.ZIndex = 20
-zoneList.ScrollBarThickness = 6
-zoneList.CanvasSize = UDim2.new(0, 0, 0, 0)
-zoneList.AutomaticCanvasSize = Enum.AutomaticSize.Y
-zoneList.Parent = main
-
-Instance.new("UICorner", zoneList).CornerRadius = UDim.new(0, 8)
-
-local zoneStroke = Instance.new("UIStroke")
-zoneStroke.Color = Color3.fromRGB(80, 130, 255)
-zoneStroke.Thickness = 1.5
-zoneStroke.Parent = zoneList
-
-local zoneLayout = Instance.new("UIListLayout")
-zoneLayout.Padding = UDim.new(0, 3)
-zoneLayout.SortOrder = Enum.SortOrder.LayoutOrder
-zoneLayout.Parent = zoneList
-
-local status = label("สถานะ: พร้อมใช้งาน", 292, 34)
-status.TextWrapped = true
-status.TextColor3 = Color3.fromRGB(190, 205, 225)
-
-------------------------------------------------------------
--- AVAILABLE ZONES
-------------------------------------------------------------
-
-local function getAvailableZones()
-    local counts = {}
-
-    for _, egg in ipairs(CollectionService:GetTagged(EGG_TAG)) do
-        if egg.Parent then
-            local zone = egg:GetAttribute("ZoneId")
-                or egg:GetAttribute("Zone")
-                or egg:GetAttribute("ZoneID")
-
-            if zone == nil then
-                local current = egg.Parent
-
-                while current and current ~= workspace do
-                    local z = current:GetAttribute("ZoneId")
-                        or current:GetAttribute("Zone")
-                        or current:GetAttribute("ZoneID")
-
-                    if z ~= nil then
-                        zone = z
-                        break
-                    end
-
-                    current = current.Parent
-                end
-            end
-
-            if zone ~= nil then
-                local key = "Zone" .. normalizeZone(zone)
-                counts[key] = (counts[key] or 0) + 1
-            end
-        end
-    end
-
-    local zones = {}
-
-    for key in pairs(counts) do
-        table.insert(zones, key)
-    end
-
-    table.sort(zones, function(a, b)
-        return (tonumber(a:match("%d+")) or 0)
-            < (tonumber(b:match("%d+")) or 0)
-    end)
-
-    return zones, counts
-end
-
-local function closeZoneList()
-    zoneList.Visible = false
-end
-
-local function populateZoneList()
-    for _, child in ipairs(zoneList:GetChildren()) do
-        if child:IsA("TextButton") then
-            child:Destroy()
-        end
-    end
-
-    local header = Instance.new("TextButton")
-    header.Size = UDim2.new(1, 0, 0, 26)
-    header.BackgroundColor3 = Color3.fromRGB(60, 90, 150)
-    header.Text = "↻ สแกนด่านใหม่"
-    header.TextColor3 = Color3.new(1, 1, 1)
-    header.TextSize = 12
-    header.Font = Enum.Font.GothamBold
-    header.LayoutOrder = -1
-    header.Parent = zoneList
-
-    Instance.new("UICorner", header).CornerRadius = UDim.new(0, 6)
-
-    header.Activated:Connect(function()
-        populateZoneList()
-    end)
-
-    local zones, counts = getAvailableZones()
-
-    if #zones == 0 then
-        local empty = Instance.new("TextButton")
-        empty.Size = UDim2.new(1, 0, 0, 30)
-        empty.BackgroundColor3 = Color3.fromRGB(45, 48, 60)
-        empty.Text = "ไม่พบไข่ในด่านใด (พิมพ์เองได้)"
-        empty.TextColor3 = Color3.fromRGB(180, 180, 180)
-        empty.TextSize = 12
-        empty.Font = Enum.Font.Gotham
-        empty.Parent = zoneList
-        return
-    end
-
-    for i, zone in ipairs(zones) do
-        local btn = Instance.new("TextButton")
-        btn.Size = UDim2.new(1, 0, 0, 28)
-
-        btn.BackgroundColor3 = (zone == selectedZone)
-            and Color3.fromRGB(45, 155, 90)
-            or Color3.fromRGB(50, 55, 70)
-
-        btn.Text = string.format("%s  (%d ไข่)", zone, counts[zone])
-        btn.TextColor3 = Color3.new(1, 1, 1)
-        btn.TextSize = 12
-        btn.Font = Enum.Font.GothamBold
-        btn.LayoutOrder = i
-        btn.Parent = zoneList
-
-        Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
-
-        btn.Activated:Connect(function()
-            selectedZone = zone
-            zoneBox.Text = zone
-            closeZoneList()
-
-            lastEggTarget = nil
-            lastEggHP = nil
-
-            status.Text = "เลือกด่าน: " .. zone
-        end)
-    end
-end
-
-zoneBtn.Activated:Connect(function()
-    if zoneList.Visible then
-        closeZoneList()
-    else
-        populateZoneList()
-        zoneList.Visible = true
-    end
-end)
-
-zoneBox.Focused:Connect(closeZoneList)
-
-zoneBox.FocusLost:Connect(function()
-    local zone = zoneBox.Text:gsub("%s+", "")
-
-    if zone == "" then
-        zoneBox.Text = selectedZone
-        return
-    end
-
-    selectedZone = zone
-    zoneBox.Text = selectedZone
-
-    lastEggTarget = nil
-    lastEggHP = nil
-
-    status.Text = "เลือกด่าน: " .. selectedZone
-end)
-
-------------------------------------------------------------
--- MINIMUM INCOME
-------------------------------------------------------------
-
 local incomeBox = Instance.new("TextBox")
-incomeBox.Size = UDim2.new(1, -20, 0, 32)
-incomeBox.Position = UDim2.fromOffset(10, 253)
+incomeBox.Size = UDim2.new(1, -20, 0, 30)
+incomeBox.Position = UDim2.fromOffset(10, 318)
 incomeBox.BackgroundColor3 = Color3.fromRGB(45, 48, 60)
 incomeBox.TextColor3 = Color3.new(1, 1, 1)
 incomeBox.PlaceholderText = "รายได้ขั้นต่ำ เช่น 250b"
 incomeBox.Text = "0"
-incomeBox.TextSize = 13
+incomeBox.TextSize = 12
 incomeBox.Font = Enum.Font.Gotham
 incomeBox.ClearTextOnFocus = false
 incomeBox.Parent = main
-
 Instance.new("UICorner", incomeBox).CornerRadius = UDim.new(0, 8)
-
-incomeBox.FocusLost:Connect(function()
-    minimumIncome = parseNumber(incomeBox.Text)
-    status.Text = "ตั้งรายได้ขั้นต่ำ: " .. tostring(minimumIncome)
-end)
-
-------------------------------------------------------------
--- WALK SPEED UI (MAX 500)
-------------------------------------------------------------
 
 local speedBox = Instance.new("TextBox")
 speedBox.Size = UDim2.fromOffset(105, 30)
-speedBox.Position = UDim2.fromOffset(10, 337)
+speedBox.Position = UDim2.fromOffset(10, 354)
 speedBox.BackgroundColor3 = Color3.fromRGB(45, 48, 60)
 speedBox.TextColor3 = Color3.new(1, 1, 1)
 speedBox.PlaceholderText = "WalkSpeed 1-500"
 speedBox.Text = "18"
-speedBox.TextSize = 13
+speedBox.TextSize = 12
 speedBox.Font = Enum.Font.Gotham
 speedBox.ClearTextOnFocus = false
 speedBox.Parent = main
-
 Instance.new("UICorner", speedBox).CornerRadius = UDim.new(0, 8)
 
 local speedApply = Instance.new("TextButton")
 speedApply.Size = UDim2.fromOffset(65, 30)
-speedApply.Position = UDim2.fromOffset(122, 337)
+speedApply.Position = UDim2.fromOffset(122, 354)
 speedApply.BackgroundColor3 = Color3.fromRGB(65, 105, 180)
 speedApply.Text = "เปิด"
 speedApply.TextColor3 = Color3.new(1, 1, 1)
-speedApply.TextSize = 12
 speedApply.Font = Enum.Font.GothamBold
 speedApply.Parent = main
-
 Instance.new("UICorner", speedApply).CornerRadius = UDim.new(0, 8)
 
 local speedReset = Instance.new("TextButton")
 speedReset.Size = UDim2.fromOffset(65, 30)
-speedReset.Position = UDim2.fromOffset(195, 337)
+speedReset.Position = UDim2.fromOffset(195, 354)
 speedReset.BackgroundColor3 = Color3.fromRGB(75, 85, 110)
 speedReset.Text = "รีเซ็ต"
 speedReset.TextColor3 = Color3.new(1, 1, 1)
-speedReset.TextSize = 12
 speedReset.Font = Enum.Font.GothamBold
 speedReset.Parent = main
-
 Instance.new("UICorner", speedReset).CornerRadius = UDim.new(0, 8)
 
-local function updateSpeedButton()
-    if speedEnabled then
-        speedApply.Text = "ปิด"
-        speedApply.BackgroundColor3 = Color3.fromRGB(45, 155, 90)
-    else
-        speedApply.Text = "เปิด"
-        speedApply.BackgroundColor3 = Color3.fromRGB(65, 105, 180)
-    end
+local autoDigButton = button("AUTO DIG ทุกด่าน: ปิด", 392)
+
+local status = label("สถานะ: พร้อมใช้งาน", 435, 55)
+status.TextWrapped = true
+status.TextColor3 = Color3.fromRGB(190, 205, 225)
+
+--------------------------------------------------
+-- BUTTON STATE
+--------------------------------------------------
+
+local BLUE = Color3.fromRGB(65, 105, 180)
+local GREEN = Color3.fromRGB(45, 155, 90)
+
+local function updateToggle(btn, name, enabled)
+    btn.Text = name .. (enabled and ": เปิด" or ": ปิด")
+    btn.BackgroundColor3 = enabled and GREEN or BLUE
 end
 
-local function applyWalkSpeed(value)
-    local character = player.Character
-    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+eggButton.Activated:Connect(function()
+    eggEnabled = not eggEnabled
+    updateToggle(eggButton, "วาปหาไข่", eggEnabled)
+end)
 
-    if not humanoid then
+stealButton.Activated:Connect(function()
+    stealEnabled = not stealEnabled
+    updateToggle(stealButton, "AUTO STEAL", stealEnabled)
+end)
+
+diamondButton.Activated:Connect(function()
+    diamondEnabled = not diamondEnabled
+    updateToggle(diamondButton, "AUTO DIAMOND", diamondEnabled)
+end)
+
+jollyButton.Activated:Connect(function()
+    jollyEnabled = not jollyEnabled
+    updateToggle(jollyButton, "AUTO JOLLY", jollyEnabled)
+end)
+
+baseButton.Activated:Connect(function()
+    local root = getRoot()
+    if root then
+        savedBase = root.CFrame
+        status.Text = "บันทึกตำแหน่งฐานแล้ว"
+    end
+end)
+
+hpModeButton.Activated:Connect(function()
+    if hpMode == "highest" then
+        hpMode = "lowest"
+        hpModeButton.Text = "โหมด HP: น้อยสุดก่อน ⬇"
+        hpModeButton.BackgroundColor3 = Color3.fromRGB(40, 140, 150)
+    else
+        hpMode = "highest"
+        hpModeButton.Text = "โหมด HP: มากสุดก่อน ⬆"
+        hpModeButton.BackgroundColor3 = BLUE
+    end
+
+    lastEggTarget = nil
+    lastEggHP = nil
+end)
+
+zoneBox.FocusLost:Connect(function()
+    local value = zoneBox.Text:gsub("%s+", "")
+
+    if value ~= "" then
+        selectedZone = value
+        status.Text = "เลือกด่าน: " .. selectedZone
+        lastEggTarget = nil
+    else
+        zoneBox.Text = selectedZone
+    end
+end)
+
+incomeBox.FocusLost:Connect(function()
+    minimumIncome = parseNumber(incomeBox.Text)
+    status.Text = "ตั้งรายได้ขั้นต่ำแล้ว"
+end)
+
+--------------------------------------------------
+-- WALK SPEED
+--------------------------------------------------
+
+local function applySpeed(value)
+    local char = getCharacter()
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+    if not hum then
         status.Text = "ไม่พบ Humanoid"
         return
     end
 
-    value = math.clamp(value, 1, 500)
-    savedWalkSpeed = value
+    savedWalkSpeed = math.clamp(value, 1, 500)
 
     if speedEnabled then
-        humanoid.WalkSpeed = savedWalkSpeed
-    else
-        humanoid.WalkSpeed = defaultWalkSpeed
+        hum.WalkSpeed = savedWalkSpeed
     end
 
-    speedBox.Text = tostring(value)
-    status.Text = "บันทึก WalkSpeed: " .. value
+    speedBox.Text = tostring(savedWalkSpeed)
 end
 
 speedApply.Activated:Connect(function()
     if speedEnabled then
         speedEnabled = false
 
-        local character = player.Character
-        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        local char = getCharacter()
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
 
-        if humanoid then
-            humanoid.WalkSpeed = defaultWalkSpeed
+        if hum then
+            hum.WalkSpeed = defaultWalkSpeed
         end
 
+        speedApply.Text = "เปิด"
         status.Text = "ปิด WalkSpeed แล้ว"
-
     else
         local value = tonumber(speedBox.Text)
 
-        if not value then
-            status.Text = "กรุณาใส่ตัวเลขความเร็ว"
+        if not value or value < 1 or value > 500 then
+            status.Text = "กรุณาใส่ความเร็ว 1-500"
             return
         end
 
-        if value < 1 or value > 500 then
-            status.Text = "WalkSpeed ต้องอยู่ระหว่าง 1-500"
-            return
-        end
-
-        savedWalkSpeed = value
         speedEnabled = true
+        applySpeed(value)
 
-        local character = player.Character
-        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-
-        if humanoid then
-            humanoid.WalkSpeed = savedWalkSpeed
-        end
-
-        status.Text = "เปิด WalkSpeed: " .. savedWalkSpeed
+        speedApply.Text = "ปิด"
+        status.Text = "เปิด WalkSpeed: " .. value
     end
-
-    updateSpeedButton()
 end)
 
 speedReset.Activated:Connect(function()
     speedEnabled = false
     savedWalkSpeed = defaultWalkSpeed
-    speedBox.Text = tostring(defaultWalkSpeed)
+    speedBox.Text = "18"
 
-    local character = player.Character
-    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local char = getCharacter()
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
 
-    if humanoid then
-        humanoid.WalkSpeed = defaultWalkSpeed
+    if hum then
+        hum.WalkSpeed = defaultWalkSpeed
     end
 
-    updateSpeedButton()
+    speedApply.Text = "เปิด"
     status.Text = "รีเซ็ต WalkSpeed เป็น 18"
 end)
 
-------------------------------------------------------------
--- AUTO DIG
-------------------------------------------------------------
-
-local autoDigButton = button("AUTO DIG: ปิด", 376)
+--------------------------------------------------
+-- AUTO DIG MODULES
+--------------------------------------------------
 
 local function loadAutoDigModules()
     local ok, err = pcall(function()
-        local playerScripts = player:WaitForChild("PlayerScripts")
+        local scripts = player:WaitForChild("PlayerScripts")
 
-        local pickaxeModule = playerScripts
+        local module = scripts
             :WaitForChild("App")
             :WaitForChild("Systems")
             :WaitForChild("Combat")
             :WaitForChild("PickaxeClient")
 
-        local eggFolder = ReplicatedStorage
+        local eggs = ReplicatedStorage
             :WaitForChild("Game")
             :WaitForChild("Eggs")
 
-        PickaxeClient = require(pickaxeModule)
-
+        PickaxeClient = require(module)
         NearestEggFinder = require(
-            eggFolder:WaitForChild("NearestEggFinder")
+            eggs:WaitForChild("NearestEggFinder")
         )
-
-        EggData = require(
-            eggFolder:WaitForChild("EggData")
-        )
+        EggData = require(eggs:WaitForChild("EggData"))
     end)
 
     if not ok then
@@ -987,6 +921,11 @@ local function loadAutoDigModules()
     return true
 end
 
+--------------------------------------------------
+-- AUTO DIG TARGET: ALL ZONES
+-- สำคัญ: ไม่มี belongsToZone() อีกต่อไป
+--------------------------------------------------
+
 local function getAutoDigTarget()
     if not NearestEggFinder or not EggData then
         return nil
@@ -995,26 +934,31 @@ local function getAutoDigTarget()
     local root = getRoot()
     if not root then return nil end
 
-    local hitRange = tonumber(EggData.HitRange) or 20
-
+    local range = tonumber(EggData.HitRange) or 20
     local bestEgg = nil
     local bestDistance = math.huge
 
     for _, egg in ipairs(CollectionService:GetTagged(EGG_TAG)) do
-        if egg.Parent and isEggValid(egg) and belongsToZone(egg) then
+        if egg.Parent
+            and isEggValid(egg)
+            and not isEggCooldown(egg) then
+
+            -- ไม่กรอง Zone: ตรวจทุกด่าน
             local part = getPart(egg)
 
             if part then
-                local distance = math.huge
-
-                pcall(function()
-                    distance = NearestEggFinder.SurfaceDistance(
+                local ok, distance = pcall(function()
+                    return NearestEggFinder.SurfaceDistance(
                         part,
                         root.Position
                     )
                 end)
 
-                if distance <= hitRange and distance < bestDistance then
+                if ok and typeof(distance) == "number"
+                    and distance >= 0
+                    and distance <= range
+                    and distance < bestDistance then
+
                     bestDistance = distance
                     bestEgg = egg
                 end
@@ -1034,14 +978,11 @@ local function stopAutoDig()
         end)
     end
 
-    autoDigButton.Text = "AUTO DIG: ปิด"
-    autoDigButton.BackgroundColor3 = Color3.fromRGB(65, 105, 180)
+    updateToggle(autoDigButton, "AUTO DIG ทุกด่าน", false)
 end
 
 local function startAutoDig()
-    if not loadAutoDigModules() then
-        return
-    end
+    if not loadAutoDigModules() then return end
 
     if not equipPickaxe() then
         status.Text = "ไม่พบ Pickaxe"
@@ -1061,11 +1002,8 @@ local function startAutoDig()
     end
 
     autoDigEnabled = true
-
-    autoDigButton.Text = "AUTO DIG: เปิด"
-    autoDigButton.BackgroundColor3 = Color3.fromRGB(45, 155, 90)
-
-    status.Text = "AUTO DIG กำลังทำงาน"
+    updateToggle(autoDigButton, "AUTO DIG ทุกด่าน", true)
+    status.Text = "AUTO DIG กำลังค้นหาไข่ทุกด่าน"
 
     task.spawn(function()
         while autoDigEnabled and running and gui.Parent do
@@ -1093,49 +1031,19 @@ autoDigButton.Activated:Connect(function()
     end
 end)
 
-------------------------------------------------------------
--- CLOSE BUTTON
-------------------------------------------------------------
-
-local close = Instance.new("TextButton")
-close.Size = UDim2.fromOffset(25, 25)
-close.Position = UDim2.new(1, -30, 0, 7)
-close.BackgroundColor3 = Color3.fromRGB(180, 65, 70)
-close.Text = "X"
-close.TextColor3 = Color3.new(1, 1, 1)
-close.TextSize = 14
-close.Font = Enum.Font.GothamBold
-close.Parent = main
-
-Instance.new("UICorner", close).CornerRadius = UDim.new(0, 6)
-
-------------------------------------------------------------
+--------------------------------------------------
 -- COLLAPSIBLE UI
-------------------------------------------------------------
+--------------------------------------------------
 
 local collapsed = false
 local normalSize = main.Size
 local hiddenObjects = {}
-
-local minimize = Instance.new("TextButton")
-minimize.Size = UDim2.fromOffset(25, 25)
-minimize.Position = UDim2.new(1, -60, 0, 7)
-minimize.BackgroundColor3 = Color3.fromRGB(65, 105, 180)
-minimize.Text = "−"
-minimize.TextColor3 = Color3.new(1, 1, 1)
-minimize.TextSize = 20
-minimize.Font = Enum.Font.GothamBold
-minimize.Parent = main
-
-Instance.new("UICorner", minimize).CornerRadius = UDim.new(0, 6)
 
 minimize.Activated:Connect(function()
     collapsed = not collapsed
 
     if collapsed then
         hiddenObjects = {}
-
-        normalSize = main.Size
 
         for _, obj in ipairs(main:GetChildren()) do
             if obj:IsA("GuiObject")
@@ -1150,7 +1058,6 @@ minimize.Activated:Connect(function()
 
         main.Size = UDim2.fromOffset(270, 42)
         minimize.Text = "+"
-
     else
         main.Size = normalSize
 
@@ -1165,13 +1072,13 @@ minimize.Activated:Connect(function()
     end
 end)
 
-------------------------------------------------------------
+--------------------------------------------------
 -- DRAG UI
-------------------------------------------------------------
+--------------------------------------------------
 
 local dragging = false
-local dragStart = nil
-local startPosition = nil
+local dragStart
+local startPosition
 
 title.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1
@@ -1203,128 +1110,61 @@ end)
 UserInputService.InputEnded:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1
         or input.UserInputType == Enum.UserInputType.Touch then
-
         dragging = false
     end
 end)
 
-------------------------------------------------------------
--- EGG BUTTON
-------------------------------------------------------------
-
-eggButton.Activated:Connect(function()
-    eggEnabled = not eggEnabled
-
-    eggButton.Text = eggEnabled
-        and "วาปหาไข่: เปิด"
-        or "วาปหาไข่: ปิด"
-
-    eggButton.BackgroundColor3 = eggEnabled
-        and Color3.fromRGB(45, 155, 90)
-        or Color3.fromRGB(65, 105, 180)
-end)
-
-------------------------------------------------------------
--- STEAL BUTTON
-------------------------------------------------------------
-
-stealButton.Activated:Connect(function()
-    stealEnabled = not stealEnabled
-
-    stealButton.Text = stealEnabled
-        and "ขโมยตัวละคร: เปิด"
-        or "ขโมยตัวละคร: ปิด"
-
-    stealButton.BackgroundColor3 = stealEnabled
-        and Color3.fromRGB(45, 155, 90)
-        or Color3.fromRGB(65, 105, 180)
-end)
-
-------------------------------------------------------------
--- SAVE BASE
-------------------------------------------------------------
-
-baseButton.Activated:Connect(function()
-    local root = getRoot()
-
-    if root then
-        savedBase = root.CFrame
-        status.Text = "บันทึกตำแหน่งฐานแล้ว"
-    end
-end)
-
-------------------------------------------------------------
--- HP MODE
-------------------------------------------------------------
-
-hpModeButton.Activated:Connect(function()
-    if hpMode == "highest" then
-        hpMode = "lowest"
-        hpModeButton.Text = "โหมด HP: น้อยสุดก่อน ⬇"
-        hpModeButton.BackgroundColor3 = HP_COLOR_LOW
-    else
-        hpMode = "highest"
-        hpModeButton.Text = "โหมด HP: มากสุดก่อน ⬆"
-        hpModeButton.BackgroundColor3 = HP_COLOR_HIGH
-    end
-
-    lastEggTarget = nil
-    lastEggHP = nil
-
-    status.Text = "เปลี่ยนโหมด: "
-        .. (hpMode == "highest" and "HP มากสุดก่อน" or "HP น้อยสุดก่อน")
-end)
-
-------------------------------------------------------------
--- CLOSE UI
-------------------------------------------------------------
+--------------------------------------------------
+-- CLOSE
+--------------------------------------------------
 
 close.Activated:Connect(function()
-    stopAutoDig()
-
     running = false
+
     eggEnabled = false
     stealEnabled = false
+    diamondEnabled = false
+    jollyEnabled = false
     speedEnabled = false
 
-    local character = player.Character
-    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    stopAutoDig()
 
-    if humanoid then
-        humanoid.WalkSpeed = defaultWalkSpeed
+    local char = getCharacter()
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+    if hum then
+        hum.WalkSpeed = defaultWalkSpeed
     end
 
     gui:Destroy()
 end)
 
-------------------------------------------------------------
--- RESPAWN WALK SPEED
-------------------------------------------------------------
+--------------------------------------------------
+-- RESPAWN
+--------------------------------------------------
 
-player.CharacterAdded:Connect(function(character)
+player.CharacterAdded:Connect(function(char)
     task.wait(0.5)
 
     if not running then return end
 
-    local humanoid = character:WaitForChild("Humanoid", 10)
+    local hum = char:WaitForChild("Humanoid", 10)
 
-    if humanoid then
-        if speedEnabled then
-            humanoid.WalkSpeed = savedWalkSpeed
-        else
-            humanoid.WalkSpeed = defaultWalkSpeed
-        end
+    if hum then
+        hum.WalkSpeed = speedEnabled
+            and savedWalkSpeed
+            or defaultWalkSpeed
     end
 end)
 
-------------------------------------------------------------
--- EGG LOOP
-------------------------------------------------------------
+--------------------------------------------------
+-- EGG WARP LOOP (SELECTED ZONE)
+--------------------------------------------------
 
 task.spawn(function()
     while running and gui.Parent do
         if eggEnabled then
-            local egg, part, hp = findHighestHPEgg()
+            local egg, part, hp = findEgg()
 
             if egg and part then
                 if equipPickaxe() then
@@ -1344,83 +1184,121 @@ task.spawn(function()
                         )
                     )
 
-                    local modeLabel = hpMode == "highest" and "⬆" or "⬇"
-
                     status.Text = string.format(
-                        "%s ไข่ HP %.0f | %s (ติด %ds)",
-                        modeLabel,
+                        "ไข่ HP %.0f | %s | ติด %ds",
                         hp,
                         selectedZone,
                         math.floor(os.clock() - lastEggTime)
                     )
                 else
-                    status.Text = "ไม่พบ Pickaxe ใน Backpack"
+                    status.Text = "ไม่พบ Pickaxe"
                 end
             else
                 lastEggTarget = nil
                 lastEggHP = nil
-
-                status.Text = "ไม่พบไข่ในด่าน " .. selectedZone
+                status.Text = "ไม่พบไข่ใน " .. selectedZone
             end
 
             task.wait(eggDelay)
         else
             lastEggTarget = nil
             lastEggHP = nil
-
             task.wait(0.25)
         end
     end
 end)
 
-------------------------------------------------------------
+--------------------------------------------------
+-- STEAL HELPER
+--------------------------------------------------
+
+local function stealOne(mode)
+    local model, income = findCharacter(mode)
+
+    if not model then
+        return false
+    end
+
+    local part = getPart(model)
+    if not part then
+        return false
+    end
+
+    local prompt = findPickupPrompt(model)
+
+    if not prompt or not prompt.Enabled then
+        return false
+    end
+
+    teleportTo(part.Position + Vector3.new(0, 3, 0))
+
+    status.Text = string.format(
+        "%s | %s | %.2f/s",
+        mode:upper(),
+        model.Name,
+        income
+    )
+
+    task.wait(0.3)
+
+    if not model.Parent or not prompt.Parent then
+        return false
+    end
+
+    pcall(function()
+        prompt:InputHoldBegin()
+    end)
+
+    task.wait(math.max(prompt.HoldDuration, 0.2))
+
+    pcall(function()
+        prompt:InputHoldEnd()
+    end)
+
+    task.wait(0.3)
+
+    if savedBase then
+        teleportTo(savedBase.Position)
+        status.Text = "ขโมยเสร็จ กลับฐานแล้ว"
+    end
+
+    return true
+end
+
+--------------------------------------------------
 -- STEAL LOOP
-------------------------------------------------------------
+-- ตรวจทุกระบบแยกกัน ไม่ใช้ elseif
+--------------------------------------------------
 
 task.spawn(function()
     while running and gui.Parent do
-        if stealEnabled then
-            local model, income, source = findBestCharacter()
+        local didWork = false
 
-            if model then
-                local part = getPart(model)
-                local prompt = findPickupPrompt(model)
-
-                if part then
-                    teleportTo(part.Position + Vector3.new(0, 3, 0))
-
-                    status.Text = "พบ " .. model.Name
-                        .. " รายได้ " .. tostring(income)
-                        .. " (" .. source .. ")"
-
-                    task.wait(0.5)
-
-                    if prompt and prompt.Enabled then
-                        prompt:InputHoldBegin()
-                        task.wait(math.max(prompt.HoldDuration, 0.2))
-                        prompt:InputHoldEnd()
-
-                        task.wait(0.5)
-
-                        if savedBase then
-                            teleportTo(savedBase.Position)
-                            status.Text = "กลับฐานแล้ว"
-                        end
-                    else
-                        status.Text = "ไม่พบ PickupPrompt ที่ใช้งานได้"
-                    end
-                else
-                    status.Text = "ตัวละครไม่มี BasePart"
-                end
-            else
-                status.Text = "ไม่พบตัวละครที่ถึงรายได้ขั้นต่ำ"
+        if diamondEnabled then
+            if stealOne("diamond") then
+                didWork = true
+                task.wait(stealDelay)
             end
+        end
 
-            task.wait(stealDelay)
-        else
-            task.wait(0.25)
+        if jollyEnabled and running and gui.Parent then
+            if stealOne("jolly") then
+                didWork = true
+                task.wait(stealDelay)
+            end
+        end
+
+        if stealEnabled and running and gui.Parent then
+            if stealOne("normal") then
+                didWork = true
+                task.wait(stealDelay)
+            end
+        end
+
+        if not didWork then
+            task.wait(0.5)
         end
     end
 end)
 
-print("EggStealUI loaded successfully")
+print("BREAK MAP | ALL ZONES AUTO DIG + STEAL loaded")
