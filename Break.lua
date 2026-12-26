@@ -1,12 +1,15 @@
 
--- BREAK MAP | EGG WARP + AUTO STEAL + DIAMOND + JOLLY + AUTO DIG
--- AUTO DIG ALL ZONES | FULL SCRIPT
--- LocalScript / StarterPlayer / StarterPlayerScripts
+-- BREAK MAP | FULL SCRIPT
+-- EGG WARP + AUTO STEAL + DIAMOND + JOLLY
+-- AUTO DIG ALL ZONES + WALK SPEED
+-- DELTA AUTO SAVE / AUTO LOAD
+-- LocalScript / Executor
 
 local Players = game:GetService("Players")
 local CollectionService = game:GetService("CollectionService")
 local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -14,6 +17,8 @@ local playerGui = player:WaitForChild("PlayerGui")
 --------------------------------------------------
 -- SETTINGS
 --------------------------------------------------
+
+local FILE = "BreakMap_Settings.json"
 
 local running = true
 local selectedZone = "Zone13"
@@ -51,6 +56,10 @@ local NearestEggFinder
 local EggData
 local EggRewards
 local PickaxeToolName = "Pickaxe"
+
+--------------------------------------------------
+-- LOAD MODULES
+--------------------------------------------------
 
 pcall(function()
     EggRewards = require(
@@ -163,13 +172,114 @@ local function parseNumber(value)
 end
 
 --------------------------------------------------
+-- AUTO SAVE / AUTO LOAD
+--------------------------------------------------
+
+local function saveSettings()
+    if type(writefile) ~= "function" then
+        return false
+    end
+
+    local basePosition = nil
+
+    if savedBase then
+        local p = savedBase.Position
+        basePosition = {p.X, p.Y, p.Z}
+    end
+
+    local data = {
+        selectedZone = selectedZone,
+        hpMode = hpMode,
+        minimumIncome = minimumIncome,
+
+        savedWalkSpeed = savedWalkSpeed,
+
+        eggEnabled = eggEnabled,
+        stealEnabled = stealEnabled,
+        diamondEnabled = diamondEnabled,
+        jollyEnabled = jollyEnabled,
+        autoDigEnabled = autoDigEnabled,
+        speedEnabled = speedEnabled,
+
+        basePosition = basePosition
+    }
+
+    local success, err = pcall(function()
+        writefile(FILE, HttpService:JSONEncode(data))
+    end)
+
+    if not success then
+        warn("[SAVE]", err)
+        return false
+    end
+
+    return true
+end
+
+local function loadSettings()
+    if type(readfile) ~= "function"
+        or type(isfile) ~= "function" then
+        warn("[SAVE] Delta ไม่มีระบบอ่านไฟล์")
+        return false
+    end
+
+    if not isfile(FILE) then
+        return false
+    end
+
+    local success, data = pcall(function()
+        return HttpService:JSONDecode(readfile(FILE))
+    end)
+
+    if not success or type(data) ~= "table" then
+        warn("[LOAD] อ่านไฟล์ตั้งค่าไม่ได้")
+        return false
+    end
+
+    selectedZone = tostring(
+        data.selectedZone or selectedZone
+    )
+
+    hpMode = data.hpMode == "lowest"
+        and "lowest" or "highest"
+
+    minimumIncome = tonumber(data.minimumIncome) or 0
+
+    savedWalkSpeed = math.clamp(
+        tonumber(data.savedWalkSpeed) or 18,
+        1,
+        500
+    )
+
+    eggEnabled = data.eggEnabled == true
+    stealEnabled = data.stealEnabled == true
+    diamondEnabled = data.diamondEnabled == true
+    jollyEnabled = data.jollyEnabled == true
+    autoDigEnabled = data.autoDigEnabled == true
+    speedEnabled = data.speedEnabled == true
+
+    if type(data.basePosition) == "table"
+        and #data.basePosition >= 3 then
+
+        savedBase = CFrame.new(
+            tonumber(data.basePosition[1]) or 0,
+            tonumber(data.basePosition[2]) or 0,
+            tonumber(data.basePosition[3]) or 0
+        )
+    end
+
+    print("[LOAD] โหลดค่าล่าสุดสำเร็จ")
+    return true
+end
+
+local loadedSettings = loadSettings()
+
+--------------------------------------------------
 -- CHARACTER DETECTION
 --------------------------------------------------
 
 local function getCharacterText(model)
-    local texts = {}
-
-    table.insert(texts, model.Name)
+    local texts = {model.Name}
 
     for name, value in pairs(model:GetAttributes()) do
         table.insert(texts, tostring(name))
@@ -180,11 +290,9 @@ local function getCharacterText(model)
         if obj:IsA("ValueBase") then
             table.insert(texts, obj.Name)
             table.insert(texts, tostring(obj.Value))
-
         elseif obj:IsA("TextLabel")
             or obj:IsA("TextButton")
             or obj:IsA("TextBox") then
-
             table.insert(texts, obj.Text)
         end
     end
@@ -193,7 +301,9 @@ local function getCharacterText(model)
 end
 
 local function isDiamond(model)
-    return getCharacterText(model):find("diamond", 1, true) ~= nil
+    return getCharacterText(model):find(
+        "diamond", 1, true
+    ) ~= nil
 end
 
 local JOLLY_NAMES = {
@@ -215,12 +325,8 @@ local function isJolly(model)
     end
 
     local rarity = readValue(model, {
-        "Rarity",
-        "Tier",
-        "CharacterRarity",
-        "Rank",
-        "Mutation",
-        "Variant",
+        "Rarity", "Tier", "CharacterRarity",
+        "Rank", "Mutation", "Variant"
     })
 
     return rarity ~= nil
@@ -249,8 +355,7 @@ local function getIncome(model)
         and type(EggRewards.PlacedCashPerSecond) == "function" then
 
         local characterName = readValue(model, {
-            "CharacterName",
-            "CharacterId",
+            "CharacterName", "CharacterId"
         }) or model.Name
 
         local sizeMult = tonumber(readValue(model, {
@@ -316,10 +421,8 @@ local function findCharacter(mode)
 
             if mode == "diamond" then
                 match = isDiamond(model)
-
             elseif mode == "jolly" then
                 match = isJolly(model)
-
             elseif mode == "normal" then
                 match = not isDiamond(model)
                     and not isJolly(model)
@@ -388,7 +491,7 @@ local function equipPickaxe()
 end
 
 --------------------------------------------------
--- ZONE FILTER (EGG WARP ONLY)
+-- ZONE FILTER
 --------------------------------------------------
 
 local function normalizeZone(value)
@@ -433,9 +536,8 @@ end
 
 local function getCurrentHP(egg, part)
     local hp = readValue(egg, {
-        "HP", "Hp", "Health",
-        "CurrentHP", "CurrentHp",
-        "CurrentHealth", "HitPoints",
+        "HP", "Hp", "Health", "CurrentHP",
+        "CurrentHp", "CurrentHealth", "HitPoints"
     })
 
     if hp ~= nil then
@@ -445,7 +547,7 @@ local function getCurrentHP(egg, part)
     if part then
         hp = readValue(part, {
             "HP", "Hp", "Health",
-            "CurrentHP", "CurrentHealth",
+            "CurrentHP", "CurrentHealth"
         })
 
         if hp ~= nil then
@@ -494,7 +596,7 @@ local function isEggCooldown(egg)
 end
 
 --------------------------------------------------
--- FIND EGG (SELECTED ZONE)
+-- FIND EGG
 --------------------------------------------------
 
 local function findEgg()
@@ -550,7 +652,7 @@ local function findEgg()
                     egg = egg,
                     part = part,
                     hp = hp,
-                    dist = (part.Position - playerPos).Magnitude,
+                    dist = (part.Position - playerPos).Magnitude
                 })
             end
         end
@@ -670,8 +772,8 @@ minimize.Position = UDim2.new(1, -60, 0, 7)
 minimize.BackgroundColor3 = Color3.fromRGB(65, 105, 180)
 minimize.Text = "−"
 minimize.TextColor3 = Color3.new(1, 1, 1)
-minimize.Font = Enum.Font.GothamBold
 minimize.TextSize = 18
+minimize.Font = Enum.Font.GothamBold
 minimize.Parent = main
 Instance.new("UICorner", minimize).CornerRadius = UDim.new(0, 6)
 
@@ -680,7 +782,6 @@ local stealButton = button("AUTO STEAL: ปิด", 82)
 local diamondButton = button("AUTO DIAMOND: ปิด", 122)
 local jollyButton = button("AUTO JOLLY: ปิด", 162)
 local baseButton = button("บันทึกตำแหน่งฐาน", 202)
-
 local hpModeButton = button("โหมด HP: มากสุดก่อน ⬆", 242)
 
 local zoneBox = Instance.new("TextBox")
@@ -702,7 +803,7 @@ incomeBox.Position = UDim2.fromOffset(10, 318)
 incomeBox.BackgroundColor3 = Color3.fromRGB(45, 48, 60)
 incomeBox.TextColor3 = Color3.new(1, 1, 1)
 incomeBox.PlaceholderText = "รายได้ขั้นต่ำ เช่น 250b"
-incomeBox.Text = "0"
+incomeBox.Text = tostring(minimumIncome)
 incomeBox.TextSize = 12
 incomeBox.Font = Enum.Font.Gotham
 incomeBox.ClearTextOnFocus = false
@@ -715,7 +816,7 @@ speedBox.Position = UDim2.fromOffset(10, 354)
 speedBox.BackgroundColor3 = Color3.fromRGB(45, 48, 60)
 speedBox.TextColor3 = Color3.new(1, 1, 1)
 speedBox.PlaceholderText = "WalkSpeed 1-500"
-speedBox.Text = "18"
+speedBox.Text = tostring(savedWalkSpeed)
 speedBox.TextSize = 12
 speedBox.Font = Enum.Font.Gotham
 speedBox.ClearTextOnFocus = false
@@ -726,7 +827,7 @@ local speedApply = Instance.new("TextButton")
 speedApply.Size = UDim2.fromOffset(65, 30)
 speedApply.Position = UDim2.fromOffset(122, 354)
 speedApply.BackgroundColor3 = Color3.fromRGB(65, 105, 180)
-speedApply.Text = "เปิด"
+speedApply.Text = speedEnabled and "ปิด" or "เปิด"
 speedApply.TextColor3 = Color3.new(1, 1, 1)
 speedApply.Font = Enum.Font.GothamBold
 speedApply.Parent = main
@@ -760,24 +861,47 @@ local function updateToggle(btn, name, enabled)
     btn.BackgroundColor3 = enabled and GREEN or BLUE
 end
 
+updateToggle(eggButton, "วาปหาไข่", eggEnabled)
+updateToggle(stealButton, "AUTO STEAL", stealEnabled)
+updateToggle(diamondButton, "AUTO DIAMOND", diamondEnabled)
+updateToggle(jollyButton, "AUTO JOLLY", jollyEnabled)
+updateToggle(autoDigButton, "AUTO DIG ทุกด่าน", autoDigEnabled)
+
+if hpMode == "lowest" then
+    hpModeButton.Text = "โหมด HP: น้อยสุดก่อน ⬇"
+    hpModeButton.BackgroundColor3 = Color3.fromRGB(40, 140, 150)
+end
+
+--------------------------------------------------
+-- SAVE ON CHANGES
+--------------------------------------------------
+
+local function saveNow()
+    saveSettings()
+end
+
 eggButton.Activated:Connect(function()
     eggEnabled = not eggEnabled
     updateToggle(eggButton, "วาปหาไข่", eggEnabled)
+    saveNow()
 end)
 
 stealButton.Activated:Connect(function()
     stealEnabled = not stealEnabled
     updateToggle(stealButton, "AUTO STEAL", stealEnabled)
+    saveNow()
 end)
 
 diamondButton.Activated:Connect(function()
     diamondEnabled = not diamondEnabled
     updateToggle(diamondButton, "AUTO DIAMOND", diamondEnabled)
+    saveNow()
 end)
 
 jollyButton.Activated:Connect(function()
     jollyEnabled = not jollyEnabled
     updateToggle(jollyButton, "AUTO JOLLY", jollyEnabled)
+    saveNow()
 end)
 
 baseButton.Activated:Connect(function()
@@ -785,6 +909,7 @@ baseButton.Activated:Connect(function()
     if root then
         savedBase = root.CFrame
         status.Text = "บันทึกตำแหน่งฐานแล้ว"
+        saveNow()
     end
 end)
 
@@ -801,6 +926,7 @@ hpModeButton.Activated:Connect(function()
 
     lastEggTarget = nil
     lastEggHP = nil
+    saveNow()
 end)
 
 zoneBox.FocusLost:Connect(function()
@@ -810,6 +936,7 @@ zoneBox.FocusLost:Connect(function()
         selectedZone = value
         status.Text = "เลือกด่าน: " .. selectedZone
         lastEggTarget = nil
+        saveNow()
     else
         zoneBox.Text = selectedZone
     end
@@ -818,6 +945,7 @@ end)
 incomeBox.FocusLost:Connect(function()
     minimumIncome = parseNumber(incomeBox.Text)
     status.Text = "ตั้งรายได้ขั้นต่ำแล้ว"
+    saveNow()
 end)
 
 --------------------------------------------------
@@ -869,6 +997,8 @@ speedApply.Activated:Connect(function()
         speedApply.Text = "ปิด"
         status.Text = "เปิด WalkSpeed: " .. value
     end
+
+    saveNow()
 end)
 
 speedReset.Activated:Connect(function()
@@ -885,6 +1015,8 @@ speedReset.Activated:Connect(function()
 
     speedApply.Text = "เปิด"
     status.Text = "รีเซ็ต WalkSpeed เป็น 18"
+
+    saveNow()
 end)
 
 --------------------------------------------------
@@ -906,9 +1038,11 @@ local function loadAutoDigModules()
             :WaitForChild("Eggs")
 
         PickaxeClient = require(module)
+
         NearestEggFinder = require(
             eggs:WaitForChild("NearestEggFinder")
         )
+
         EggData = require(eggs:WaitForChild("EggData"))
     end)
 
@@ -923,7 +1057,6 @@ end
 
 --------------------------------------------------
 -- AUTO DIG TARGET: ALL ZONES
--- สำคัญ: ไม่มี belongsToZone() อีกต่อไป
 --------------------------------------------------
 
 local function getAutoDigTarget()
@@ -943,7 +1076,6 @@ local function getAutoDigTarget()
             and isEggValid(egg)
             and not isEggCooldown(egg) then
 
-            -- ไม่กรอง Zone: ตรวจทุกด่าน
             local part = getPart(egg)
 
             if part then
@@ -979,13 +1111,22 @@ local function stopAutoDig()
     end
 
     updateToggle(autoDigButton, "AUTO DIG ทุกด่าน", false)
+    saveNow()
 end
 
 local function startAutoDig()
-    if not loadAutoDigModules() then return end
+    if not loadAutoDigModules() then
+        autoDigEnabled = false
+        updateToggle(autoDigButton, "AUTO DIG ทุกด่าน", false)
+        saveNow()
+        return
+    end
 
     if not equipPickaxe() then
         status.Text = "ไม่พบ Pickaxe"
+        autoDigEnabled = false
+        updateToggle(autoDigButton, "AUTO DIG ทุกด่าน", false)
+        saveNow()
         return
     end
 
@@ -998,12 +1139,16 @@ local function startAutoDig()
     if not ok then
         warn("[AUTO DIG]", err)
         status.Text = "เปิดระบบขุดไม่สำเร็จ"
+        autoDigEnabled = false
+        updateToggle(autoDigButton, "AUTO DIG ทุกด่าน", false)
+        saveNow()
         return
     end
 
     autoDigEnabled = true
     updateToggle(autoDigButton, "AUTO DIG ทุกด่าน", true)
     status.Text = "AUTO DIG กำลังค้นหาไข่ทุกด่าน"
+    saveNow()
 
     task.spawn(function()
         while autoDigEnabled and running and gui.Parent do
@@ -1119,6 +1264,8 @@ end)
 --------------------------------------------------
 
 close.Activated:Connect(function()
+    saveNow()
+
     running = false
 
     eggEnabled = false
@@ -1158,7 +1305,7 @@ player.CharacterAdded:Connect(function(char)
 end)
 
 --------------------------------------------------
--- EGG WARP LOOP (SELECTED ZONE)
+-- EGG WARP LOOP
 --------------------------------------------------
 
 task.spawn(function()
@@ -1259,7 +1406,7 @@ local function stealOne(mode)
 
     if savedBase then
         teleportTo(savedBase.Position)
-        status.Text = "ขโมยเสร็จ กลับฐานแล้ว"
+        status.Text = "กลับตำแหน่งฐานแล้ว"
     end
 
     return true
@@ -1267,7 +1414,6 @@ end
 
 --------------------------------------------------
 -- STEAL LOOP
--- ตรวจทุกระบบแยกกัน ไม่ใช้ elseif
 --------------------------------------------------
 
 task.spawn(function()
@@ -1301,4 +1447,43 @@ task.spawn(function()
     end
 end)
 
-print("BREAK MAP | ALL ZONES AUTO DIG + STEAL loaded")
+--------------------------------------------------
+-- RESTORE LAST SETTINGS
+--------------------------------------------------
+
+task.spawn(function()
+    task.wait(2)
+
+    if not running or not gui.Parent then
+        return
+    end
+
+    if speedEnabled then
+        applySpeed(savedWalkSpeed)
+        speedApply.Text = "ปิด"
+    end
+
+    if autoDigEnabled then
+        autoDigEnabled = false
+        startAutoDig()
+    end
+
+    saveNow()
+
+    status.Text = loadedSettings
+        and "โหลดการตั้งค่าครั้งล่าสุดแล้ว"
+        or "พร้อมใช้งาน - ตั้งค่าใหม่ได้เลย"
+end)
+
+--------------------------------------------------
+-- PERIODIC SAVE
+--------------------------------------------------
+
+task.spawn(function()
+    while running and gui.Parent do
+        saveSettings()
+        task.wait(2)
+    end
+end)
+
+print("BREAK MAP | AUTO SAVE + AUTO LOAD LOADED")
